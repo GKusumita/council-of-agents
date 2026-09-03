@@ -1,0 +1,6 @@
+2026-06-12 13:51:44,153 [INFO] WhatsApp-CoS bridge started (stdin mode)
+2026-06-12 13:51:44,153 [INFO] Waiting for messages...
+2026-06-12 13:51:44,153 [INFO] [test] what is on my schedule today?
+2026-06-12 13:51:44,347 [INFO] file_cache is only supported with oauth2client<4.0.0
+2026-06-12 13:51:44,351 [INFO] Chief of Staff initialized
+2026-06-12 13:51:44,862 [INFO] [CoS] No events today. Clear day!

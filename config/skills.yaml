@@ -1,0 +1,26 @@
+# Skills Configuration & Index
+# This file tracks all learned skills and templates
+
+skills:
+  templates:
+    # Will be populated as skills are learned
+    # Example:
+    # qa-report:
+    #   description: "Standard QA report format"
+    #   file: "templates/qa-report.md"
+    #   created: "2026-06-11"
+    #   usage_count: 0
+
+  workflows:
+    # Will be populated as workflows are learned
+    # Example:
+    # bug-fix:
+    #   description: "Standard bug fix workflow"
+    #   file: "workflows/bug-fix.yaml"
+    #   created: "2026-06-11"
+    #   usage_count: 0
+
+  library:
+    # Master index of all skills
+    last_updated: "2026-06-11"
+    version: "1.0"

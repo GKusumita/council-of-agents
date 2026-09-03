@@ -1,0 +1,68 @@
+# Git ignore for Council of Agents
+
+# =========================
+# Secrets
+# =========================
+
+config/settings.yaml
+config/google-credentials.json
+config/google-token.json
+
+.env
+.env.*
+!.env.example
+
+# =========================
+# Python
+# =========================
+
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+.eggs/
+*.egg
+
+venv/
+.venv/
+env/
+
+# =========================
+# IDE
+# =========================
+
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# =========================
+# OS
+# =========================
+
+.DS_Store
+Thumbs.db
+
+# =========================
+# Logs / runtime output
+# =========================
+
+*.log
+
+logs/system/*.log
+logs/agent-conversations/*.json
+logs/message-log.json
+
+# =========================
+# Agent runtime state
+# =========================
+
+mailboxes/
+memory/
+
+# =========================
+# Generated workspaces
+# =========================
+
+workspace/

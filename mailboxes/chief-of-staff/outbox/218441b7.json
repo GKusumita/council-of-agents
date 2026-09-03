@@ -1,0 +1,13 @@
+{
+  "id": "218441b7",
+  "from": "chief-of-staff",
+  "to": "manager",
+  "type": "info-request",
+  "phase": "test",
+  "timestamp": "2026-06-11T15:39:15.224515+00:00",
+  "content": {
+    "message": "Test message"
+  },
+  "requires_action": false,
+  "metadata": {}
+}

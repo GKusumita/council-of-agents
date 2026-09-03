@@ -1,0 +1,13 @@
+{
+  "created": "2026-06-12T07:00:18.849999+00:00",
+  "columns": {
+    "to-do": [],
+    "in-progress": [],
+    "review": [],
+    "done": []
+  },
+  "metadata": {
+    "total_tasks": 0,
+    "completed_tasks": 0
+  }
+}
