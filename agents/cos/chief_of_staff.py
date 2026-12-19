@@ -10,15 +10,14 @@ Primary interface for the Founder. Handles:
 - Conversational chat via LLM
 """
 
-import json
-import sys
-from datetime import datetime, timezone, timedelta
+import re
+from datetime import datetime, timedelta
 from pathlib import Path
 
-# Add core to path
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-from core.message_bus import Message, MessageBus
+from core.context import project_context
+from core.local_time import local_now, local_zone
+from core.message_bus import MessageBus
+from core.runtime_paths import CouncilError
 
 # Import memory
 from core.memory import AgentMemory
@@ -26,6 +25,10 @@ from core.memory import AgentMemory
 # Import kanban
 from core.kanban import KanbanBoard
 from core.project_manager import ProjectManager
+
+PROJECT_NAME = r"""(?:["'](?=[A-Za-z0-9_-]+["']))?([A-Za-z0-9][A-Za-z0-9_-]{0,127})["']?"""
+CREATE_PROJECT = r"(?:(?:create|start) (?:a )?(?:new )?|new )project\b"
+TASK_ID = r"[0-9a-f]{6,32}"
 
 # Import calendar service only if available
 try:
@@ -70,14 +73,6 @@ class ChiefOfStaff:
         self.project_manager = ProjectManager(str(self.base_dir))
 
         self.message_bus = MessageBus(str(self.base_dir))
-        self.active_project = None
-        self._last_inbox_poll = 0.0
-
-        try:
-            from core.background_workers import start_manager_poller
-            start_manager_poller(str(self.base_dir), str(self.config_dir))
-        except Exception:
-            pass
 
         # Initialize AgentRunner for conversational responses
         self._agent_runner = None
@@ -95,8 +90,8 @@ class ChiefOfStaff:
         import yaml
         settings_path = self.config_dir / "settings.yaml"
         if settings_path.exists():
-            with open(settings_path) as f:
-                return yaml.safe_load(f)
+            with open(settings_path, encoding="utf-8") as f:
+                return yaml.safe_load(f) or {}
         return {}
 
     # ── SYSTEM PROMPT ───────────────────────────────────────────
@@ -109,13 +104,16 @@ class ChiefOfStaff:
 
     # ── CONVERSATIONAL CHAT ─────────────────────────────────────
 
-    def _chat_response(self, user_message):
+    def _chat_response(self, user_message, project_id=None):
         """
         Use the LLM to generate a conversational response.
         Falls back to a simple message if no LLM is available.
         """
         if not self._agent_runner or not self._agent_runner.client:
             return None  # No LLM available
+        if project_id:
+            context = project_context(self.project_manager.state, project_id, user_message)
+            return self._agent_runner.run_agent("chief-of-staff", user_message, context=context, max_tokens=1024)
 
         # Build context about current state
         all_tasks = self.kanban.get_all_tasks()
@@ -124,7 +122,7 @@ class ChiefOfStaff:
         review = [t for t in all_tasks if t.get("column") == "review"]
 
         context_parts = []
-        context_parts.append(f"Today's date: {datetime.now(timezone.utc).strftime('%Y-%m-%d')}")
+        context_parts.append(f"Today's date: {local_now().strftime('%Y-%m-%d')}")
 
         if self.calendar:
             try:
@@ -168,15 +166,11 @@ class ChiefOfStaff:
 
         context_text = "\n".join(context_parts)
 
-        try:
-            response = self._agent_runner.run_agent(
-                "chief-of-staff",
-                f"{context_text}\n\nUser says: {user_message}",
-                max_tokens=1024
-            )
-            return response
-        except Exception:
-            return None
+        return self._agent_runner.run_agent(
+            "chief-of-staff",
+            f"{context_text}\n\nUser says: {user_message}",
+            max_tokens=1024
+        )
 
     # ── NATURAL LANGUAGE PARSING ───────────────────────────────
 
@@ -187,20 +181,37 @@ class ChiefOfStaff:
         a known command pattern. Otherwise returns 'general' so the LLM
         handles it conversationally.
         """
-        msg_lower = message.lower().strip()
+        command = re.sub(r"^(?:(?:can|could|would) you\s+)?(?:please\s+)?", "", message.strip(), flags=re.I)
+        msg_lower = command.lower()
 
-        # Only match very clear command patterns — everything else goes to chat
-        if any(kw in msg_lower for kw in ["schedule a meeting", "schedule a call", "book a meeting", "set up a meeting", "set up a call"]):
-            return self._parse_schedule_intent(message)
-
-        if any(kw in msg_lower for kw in ["cancel my", "cancel the", "delete my", "remove the"]):
-            return self._parse_cancel_intent(message)
-
-        if any(kw in msg_lower for kw in ["add task", "new task", "add to my list"]):
-            return self._parse_add_task_intent(message)
-
-        if any(kw in msg_lower for kw in ["mark as done", "move to done", "move to in progress", "start working on task"]):
-            return self._parse_move_task_intent(message)
+        # Match the command first. Keywords inside a brief or task title are data.
+        if re.match(CREATE_PROJECT, msg_lower):
+            return self._parse_create_project_intent(command)
+        if re.match(r"(?:delegate|build|develop|fix|deploy|create a feature|send to (?:the )?manager)\b", msg_lower):
+            return self._parse_work_intent(command)
+        if re.match(r"(?:add (?:a )?task|new task|add to my list)\b|to-?do:", msg_lower):
+            return self._parse_add_task_intent(command)
+        if re.match(r"(?:mark (?:task|as)|move (?:task|to)|start working on task)\b", msg_lower):
+            return self._parse_move_task_intent(command)
+        if re.fullmatch(r"(?:(?:list|show)(?: my| all)? |what )?tasks(?: are in progress)?[.?!]?", msg_lower):
+            return {"intent": "list_tasks", "raw": command}
+        if re.match(r"(?:delete|remove|clear|archive)\s+(?:project\b|them\b|all projects\b)", msg_lower):
+            return self._parse_delete_project_intent(command)
+        if re.match(r"(?:update|rename|change|edit) project\b", msg_lower):
+            return self._parse_update_project_intent(command)
+        if re.match(r"(?:(?:report|log) (?:a )?)?(?:blocker|issue|problem|error|stuck)\b", msg_lower):
+            return self._parse_blocker_intent(command)
+        detail = re.fullmatch(
+            rf"(?:show project|project status|status (?:of |for )?project|project)\s+{PROJECT_NAME}(?: status)?[.?!]?",
+            command, re.I)
+        if detail:
+            return {"intent": "show_project", "entities": {"project_name": detail[1]}, "raw": command}
+        if msg_lower == "projects" or any(kw in msg_lower for kw in ["what projects", "list projects", "show projects", "all projects"]):
+            return self._parse_list_projects_intent(command)
+        if re.match(r"(?:schedule|book|set up) a (?:meeting|call)\b", msg_lower):
+            return self._parse_schedule_intent(command)
+        if re.match(r"(?:cancel|delete|remove) (?:my|the)\b", msg_lower):
+            return self._parse_cancel_intent(command)
 
         if any(kw in msg_lower for kw in ["good morning", "morning briefing", "what's my day", "whats my day", "today's plan", "today plan"]):
             return {"intent": "morning_briefing", "raw": message}
@@ -211,32 +222,13 @@ class ChiefOfStaff:
         if any(kw in msg_lower for kw in ["free time", "free slot", "when am i free", "available slots"]):
             return self._parse_free_slots_intent(message)
 
-        if any(kw in msg_lower for kw in ["what projects", "list projects", "show projects", "all projects"]):
-            return self._parse_list_projects_intent(message)
-
-        if any(kw in msg_lower for kw in ["delete project", "remove project", "clear project", "clear them", "delete them", "remove them"]):
-            return self._parse_delete_project_intent(message)
-
-        if any(kw in msg_lower for kw in ["update project", "rename project", "change project", "edit project"]):
-            return self._parse_update_project_intent(message)
-
-        if any(kw in msg_lower for kw in ["create project", "new project", "start project"]):
-            return self._parse_create_project_intent(message)
-
-        if any(kw in msg_lower for kw in ["blocker", "stuck", "issue", "problem", "error"]):
-            return self._parse_blocker_intent(message)
-
-        if any(kw in msg_lower for kw in ["build a", "develop a", "fix the", "deploy the", "create a feature", "delegate"]):
-            return self._parse_work_intent(message)
-
         # Default: conversational — let the LLM handle it
         return {"intent": "general", "raw": message}
 
     def _parse_schedule_intent(self, message):
         """Extract scheduling details from message."""
-        import re
         result = {"intent": "schedule_meeting", "entities": {}, "raw": message}
-        time_match = re.search(r'(\d{1,2})(:\d{2})?\s*(am|pm|AM|PM)?', message)
+        time_match = re.search(r'(?<![\w-])(\d{1,2})(:\d{2})?\s*(am|pm)?(?![\w-])', message, re.I)
         if time_match:
             hour = int(time_match.group(1))
             minute = int(time_match.group(2)[1:]) if time_match.group(2) else 0
@@ -251,11 +243,11 @@ class ChiefOfStaff:
             result["entities"]["date"] = date_match.group(1)
         msg_lower = message.lower()
         if "tomorrow" in msg_lower:
-            tomorrow = datetime.now(timezone.utc) + timedelta(days=1)
+            tomorrow = local_now() + timedelta(days=1)
             result["entities"]["date"] = tomorrow.strftime("%Y-%m-%d")
         elif "today" in msg_lower:
-            result["entities"]["date"] = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        title_match = re.search(r'(?:for|called|titled|about|re)\s+([^.!?\\n]+)', message, re.I)
+            result["entities"]["date"] = local_now().strftime("%Y-%m-%d")
+        title_match = re.search(r'\b(?:for|called|titled|about|re)\s+([^.!?\n]+)', message, re.I)
         if title_match:
             result["entities"]["title"] = title_match.group(1).strip()
         return result
@@ -274,90 +266,93 @@ class ChiefOfStaff:
         return {"intent": "calendar_week", "raw": message}
 
     def _parse_add_task_intent(self, message):
-        result = {"intent": "add_task", "entities": {}, "raw": message}
-        task_text = message
-        for kw in ["add task", "new task", "todo:", "to-do:", "add to my list"]:
-            idx = task_text.lower().find(kw)
-            if idx != -1:
-                task_text = task_text[idx + len(kw):].strip()
-        task_text = task_text.lstrip(":- \t")
-        result["entities"]["title"] = task_text.strip(" .!?") or task_text.strip()
-        return result
+        title = re.sub(r"^(?:add (?:a )?task|new task|add to my list|to-?do:)[:\s-]*", "", message, flags=re.I)
+        return {"intent": "add_task", "entities": {"title": title}, "raw": message}
 
     def _parse_move_task_intent(self, message):
-        result = {"intent": "move_task", "raw": message}
-        msg_lower = message.lower()
-        if "done" in msg_lower or "complete" in msg_lower or "finish" in msg_lower:
-            result["entities"] = {"target_column": "done"}
-        elif "in progress" in msg_lower or "start" in msg_lower:
-            result["entities"] = {"target_column": "in-progress"}
-        elif "review" in msg_lower:
-            result["entities"] = {"target_column": "review"}
-        return result
+        match = re.fullmatch(
+            rf"(?:mark|move)(?: task)?(?: ({TASK_ID}))? (?:as |to )?(done|complete|in[- ]progress|review|to[- ]do)[.!]?",
+            message.lower())
+        if match:
+            column = match[2].replace(" ", "-").replace("complete", "done")
+            entities = {"target_column": column, "task_id": match[1]}
+        else:
+            start = re.fullmatch(rf"start working on task(?: ({TASK_ID}))?[.!]?", message.lower())
+            entities = {"target_column": "in-progress", "task_id": start[1]} if start else {}
+        return {"intent": "move_task", "entities": entities, "raw": message}
 
     def _parse_work_intent(self, message):
-        return {
-            "intent": "delegate_to_manager",
-            "entities": {"message": message},
-            "raw": message
-        }
+        prefix = re.fullmatch(
+            rf"(?:delegate(?: to (?:the )?manager)?|send to (?:the )?manager)\s+"
+            rf"(?:(?:for|on|to) )?(?:project )?{PROJECT_NAME}\s*[:–—]\s*(.*)",
+            message, re.I | re.S)
+        if prefix:
+            entities = {"project_name": prefix[1], "message": prefix[2].strip()}
+        elif re.fullmatch(rf"(?:delegate|send to (?:the )?manager)(?: (?:to|for))? project {PROJECT_NAME}[.!]?", message, re.I):
+            entities = {}
+        else:
+            entities = {"project_name": self._project_reference(message), "message": message}
+        return {"intent": "delegate_to_manager", "entities": entities, "raw": message}
+
+    @staticmethod
+    def _project_reference(message):
+        names = re.findall(rf"\bproject\s+{PROJECT_NAME}(?=\s|[,!?;:]|\.?$)", message, re.I)
+        return names[0] if len(names) == 1 else None
 
     def _parse_create_project_intent(self, message):
         """Parse a new project creation request."""
-        import re
         result = {"intent": "create_project", "entities": {}, "raw": message}
-        name_match = re.search(r'(?:create|start|new) project\s+["\']?([A-Za-z0-9_-]+)["\']?', message, re.I)
-        if name_match:
-            result["entities"]["project_name"] = name_match.group(1)
-        else:
-            # fallback: use the last word-ish token after 'project'
-            fallback = re.search(r"project\s+([A-Za-z0-9_-]+)", message, re.I)
-            if fallback:
-                result["entities"]["project_name"] = fallback.group(1)
-        result["entities"]["client_name"] = "Founder"
-        result["entities"]["requirements"] = message
+        match = re.fullmatch(
+            rf"{CREATE_PROJECT}\s+(?:(?:named|called)\s+)?{PROJECT_NAME}(?=\s|[:–—]|\.?$)(.*)",
+            message, re.I | re.S)
+        if not match or match[1].lower() in ("named", "called", "for"):
+            return result
+        rest = match[2].strip()
+        client = re.fullmatch(r"for client ([^:\n]+)(?::\s*(.*))?", rest, re.I | re.S)
+        if not client:
+            client = re.fullmatch(r"for ([^:\n]+):\s*(.*)", rest, re.I | re.S)
+        rest = re.sub(r"^(?:[:–—]|- )\s*", "", rest)
+        result["entities"] = {
+            "project_name": match[1],
+            "client_name": client[1].strip(" \"'") if client else "Founder",
+            "requirements": (client[2] or "").strip() if client else ("" if rest == "." else rest),
+        }
         return result
 
     def _parse_free_slots_intent(self, message):
-        import re
         result = {"intent": "free_slots", "raw": message}
         date_match = re.search(r'(\d{4}-\d{2}-\d{2})', message)
         if date_match:
             result["entities"] = {"date": date_match.group(1)}
         elif "tomorrow" in message.lower():
-            tomorrow = datetime.now(timezone.utc) + timedelta(days=1)
+            tomorrow = local_now() + timedelta(days=1)
             result["entities"] = {"date": tomorrow.strftime("%Y-%m-%d")}
         else:
-            result["entities"] = {"date": datetime.now(timezone.utc).strftime("%Y-%m-%d")}
+            result["entities"] = {"date": local_now().strftime("%Y-%m-%d")}
         return result
 
     def _parse_list_projects_intent(self, message):
         return {"intent": "list_projects", "raw": message}
 
     def _parse_delete_project_intent(self, message):
-        import re
         result = {"intent": "delete_project", "entities": {}, "raw": message}
-        if any(kw in message.lower() for kw in ["all projects", "everything", "them", "all of them"]):
-            result["entities"]["all_projects"] = True
-            return result
-        match = re.search(r'(?:delete|remove|clear)\s+(?:project\s+)?["\']?([A-Za-z0-9_-]+)["\']?', message, re.I)
+        match = re.fullmatch(rf"(?:delete|remove|clear|archive)\s+project\s+{PROJECT_NAME}[.!]?", message, re.I)
         if match:
             result["entities"]["project_name"] = match.group(1)
         return result
 
     def _parse_update_project_intent(self, message):
-        import re
         result = {"intent": "update_project", "entities": {}, "raw": message}
-        name_match = re.search(r'(?:update|rename|change|edit)\s+(?:project\s+)?["\']?([A-Za-z0-9_-]+)["\']?', message, re.I)
-        if name_match:
-            result["entities"]["project_name"] = name_match.group(1)
-        rename_match = re.search(r'(?:to|as)\s+["\']?([A-Za-z0-9_-]+)["\']?$', message, re.I)
-        if rename_match:
-            result["entities"]["new_name"] = rename_match.group(1)
+        rename = re.fullmatch(
+            rf"(?:update|rename|change|edit) project {PROJECT_NAME} (?:to|as) {PROJECT_NAME}[.!]?", message, re.I)
+        if rename:
+            result["entities"] = {"project_name": rename[1], "new_name": rename[2]}
         return result
 
     def _parse_blocker_intent(self, message):
-        return {"intent": "report_blocker", "entities": {"message": message}, "raw": message}
+        match = re.search(rf"\bproject\s+{PROJECT_NAME}\s*:\s*(.+)", message, re.I | re.S)
+        entities = {"project_name": match[1], "message": match[2]} if match else {"message": message}
+        return {"intent": "report_blocker", "entities": entities, "raw": message}
 
     # ── ACTION HANDLERS ────────────────────────────────────────
 
@@ -377,12 +372,14 @@ class ChiefOfStaff:
             "calendar_week": self._handle_calendar_week,
             "add_task": self._handle_add_task,
             "move_task": self._handle_move_task,
+            "list_tasks": self._handle_list_tasks,
             "morning_briefing": self._handle_morning_briefing,
             "free_slots": self._handle_free_slots,
             "delegate_to_manager": self._handle_delegate,
             "report_blocker": self._handle_report_blocker,
             "create_project": self._handle_create_project,
             "list_projects": self._handle_list_projects,
+            "show_project": self._handle_show_project,
             "delete_project": self._handle_delete_project,
             "update_project": self._handle_update_project,
         }
@@ -396,25 +393,32 @@ class ChiefOfStaff:
             return {"status": "error", "message": f"Calendar not available. {self.calendar_error or 'Set up Google OAuth credentials first.'}"}
         entities = intent.get("entities", {})
         title = entities.get("title", "Meeting")
-        date = entities.get("date", datetime.now(timezone.utc).strftime("%Y-%m-%d"))
-        time_str = entities.get("time", "10:00")
-        start_time = f"{date}T{time_str}:00+00:00"
-        start_dt = datetime.fromisoformat(start_time)
+        date = entities.get("date", local_now().strftime("%Y-%m-%d"))
+        time_str = entities.get("time")
+        if not time_str:
+            return {"status": "needs_input", "message": "Include a time, for example 'schedule a meeting tomorrow at 2 PM'."}
+        try:
+            start_dt = datetime.fromisoformat(f"{date}T{time_str}:00").replace(tzinfo=local_zone())
+        except ValueError:
+            return {"status": "error", "message": "Please check the meeting date and time."}
+        start_time = start_dt.isoformat()
         end_dt = start_dt + timedelta(hours=1)
         conflicts = self.calendar.check_conflicts(start_time, end_dt.isoformat())
         if conflicts:
+            if any("error" in c for c in conflicts):
+                return {"status": "error", "message": "Could not check calendar availability. Nothing was scheduled."}
             conflict_list = "\n".join(
                 f"  - {c['summary']} ({c['start']} to {c['end']})"
                 for c in conflicts if "error" not in c
             )
             return {
                 "status": "conflict",
-                "message": f"WARNING: Scheduling conflict detected!\n{conflict_list}\n\nDo you want to schedule anyway? (say 'yes' to confirm)"
+                "message": f"Scheduling conflict detected\n{conflict_list}\n\nNothing was scheduled. Please choose another time."
             }
         result = self.calendar.create_event(summary=title, start_time=start_time)
         if "error" in result:
             return {"status": "error", "message": f"Could not create event: {result['error']}"}
-        return {"status": "success", "message": f"Scheduled '{title}' on {date} at {time_str} UTC", "event": result}
+        return {"status": "success", "message": f"Scheduled '{title}' on {date} at {time_str} {local_zone()}", "event": result}
 
     def _handle_cancel(self, intent):
         """Cancel an event — show upcoming and ask which one."""
@@ -428,8 +432,8 @@ class ChiefOfStaff:
             for e in events if "error" not in e
         )
         return {
-            "status": "needs_input",
-            "message": f"Which event do you want to cancel?\n{event_list}\n\n(Type the event ID or 'cancel' to go back)"
+            "status": "info",
+            "message": f"Upcoming events\n{event_list}\n\nUse Google Calendar to cancel an event. No changes made."
         }
 
     def _handle_calendar_today(self, intent):
@@ -450,7 +454,7 @@ class ChiefOfStaff:
         """Show tomorrow's schedule."""
         if not self.calendar:
             return {"status": "error", "message": f"Calendar not available. {self.calendar_error or 'Set up Google OAuth credentials first.'}"}
-        tomorrow = datetime.now(timezone.utc) + timedelta(days=1)
+        tomorrow = local_now() + timedelta(days=1)
         events = self.calendar.get_week_overview(tomorrow.strftime("%Y-%m-%d"))
         tomorrow_str = tomorrow.strftime("%Y-%m-%d")
         day_events = events.get(tomorrow_str, {}).get("events", [])
@@ -495,9 +499,22 @@ class ChiefOfStaff:
     def _handle_move_task(self, intent):
         """Move a task to a different column."""
         entities = intent.get("entities", {})
-        target = entities.get("target_column", "done")
+        target = entities.get("target_column")
+        if not target:
+            return {"status": "needs_input", "message": "Use 'move task <ID> to done' or 'move task <ID> to in progress'."}
         all_tasks = self.kanban.get_all_tasks()
-        active = [t for t in all_tasks if t.get("column") not in ["done"]]
+        prefix = entities.get("task_id")
+        if prefix:
+            matches = [t for t in all_tasks if t["id"].lower().startswith(prefix.lower())]
+            if not matches:
+                return {"status": "error", "message": "Task not found. Use 'list tasks' to check its ID."}
+            if len(matches) != 1:
+                return {"status": "needs_input", "message": "More than one task matches. Use a longer ID.",
+                        "target_column": target}
+            task = self.kanban.move_task(matches[0]["id"], target)
+            return {"status": "success", "message": f"Moved '{task['title']}' to {target}.",
+                    "task": task, "project_id": task.get("project_id")}
+        active = [t for t in all_tasks if t.get("column") != target]
         if not active:
             return {"status": "info", "message": "No active tasks to move."}
         task_list = "\n".join(
@@ -505,9 +522,17 @@ class ChiefOfStaff:
             for t in active
         )
         return {
-            "status": "needs_input",
-            "message": f"Which task do you want to move to '{target}'?\n{task_list}\n\n(Type the task ID)"
+            "status": "needs_input", "target_column": target,
+            "message": f"Which task do you want to move to '{target}'?\n{task_list}\n\nUse 'move task <ID> to {target}'."
         }
+
+    def _handle_list_tasks(self, intent):
+        if "in progress" in intent["raw"].lower():
+            tasks = self.kanban.get_column("in-progress")
+        else:
+            tasks = self.kanban.get_all_tasks()
+        lines = [f"[{t['id'][:8]}] {t['title']} ({t['column']})" for t in tasks]
+        return {"status": "success", "message": "\n".join(lines) or "No matching tasks.", "tasks": tasks}
 
     def _handle_morning_briefing(self, intent):
         """Generate a morning briefing: calendar + tasks + priorities."""
@@ -523,6 +548,8 @@ class ChiefOfStaff:
                 if "error" in e:
                     continue
                 lines.append(f"    {e['start']} - {e['end']}  {e['summary']}")
+        elif not self.calendar or events:
+            lines.append("    Calendar unavailable.")
         else:
             lines.append("    No events today.")
         all_tasks = self.kanban.get_all_tasks()
@@ -567,7 +594,7 @@ class ChiefOfStaff:
         if not self.calendar:
             return {"status": "error", "message": f"Calendar not available. {self.calendar_error or 'Set up Google OAuth credentials first.'}"}
         entities = intent.get("entities", {})
-        date = entities.get("date", datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+        date = entities.get("date", local_now().strftime("%Y-%m-%d"))
         slots = self.calendar.find_free_slots(date)
         if not slots or all("error" in s for s in slots):
             return {"status": "info", "message": f"No free slots found on {date}."}
@@ -587,130 +614,85 @@ class ChiefOfStaff:
             lines.append(f"- {project.get('name', 'unnamed')} ({project.get('status', 'unknown')})")
         return {"status": "success", "message": "\n".join(lines), "projects": projects}
 
+    def _handle_show_project(self, intent):
+        project = self.project_manager.state.require_project(intent["entities"]["project_name"])
+        tasks = self.kanban.get_tasks_by_project(project["id"])
+        lines = [f"{project['name']} ({project['status']})", project.get("requirements") or "No brief yet."]
+        lines.extend(f"[{t['id'][:8]}] {t['title']} ({t.get('run_state') or t['column']})" for t in tasks)
+        return {"status": "success", "message": "\n".join(lines), "project": project,
+                "project_id": project["id"], "tasks": tasks}
+
     def _handle_delete_project(self, intent):
-        entities = intent.get("entities", {})
-        if entities.get("all_projects"):
-            projects = self.project_manager.list_projects()
-            deleted = []
-            for project in projects:
-                name = project.get("name")
-                if not name:
-                    continue
-                success, _ = self.project_manager.delete_project(name)
-                if success:
-                    deleted.append(name)
-            return {"status": "success", "message": f"Deleted projects: {', '.join(deleted) if deleted else 'none'}", "deleted": deleted}
-
-        project_name = entities.get("project_name")
+        project_name = intent.get("entities", {}).get("project_name")
         if not project_name:
-            projects = self.project_manager.list_projects()
-            if len(projects) == 1:
-                project_name = projects[0].get("name")
-            else:
-                return {"status": "error", "message": "Please specify which project to delete."}
-
+            return {"status": "needs_input", "message": "Use 'archive project <name>' for one specific project."}
         success, result = self.project_manager.delete_project(project_name)
-        if not success:
-            return {"status": "error", "message": result}
-        return {"status": "success", "message": result, "project_name": project_name}
+        return {"status": "success" if success else "error", "message": result, "project_name": project_name}
 
     def _handle_update_project(self, intent):
         entities = intent.get("entities", {})
-        project_name = entities.get("project_name")
-        if not project_name:
-            return {"status": "error", "message": "Please specify which project to update."}
-        updates = {}
-        if entities.get("new_name"):
-            updates["name"] = entities["new_name"]
-        success, result = self.project_manager.update_project(project_name, **updates)
-        if not success:
-            return {"status": "error", "message": result}
-        return {"status": "success", "message": result, "project_name": updates.get("name", project_name)}
+        project_name, new_name = entities.get("project_name"), entities.get("new_name")
+        if not project_name or not new_name:
+            return {"status": "needs_input", "message": "Use 'rename project <name> to <new name>'."}
+        success, result = self.project_manager.update_project(project_name, name=new_name)
+        return {"status": "success" if success else "error", "message": result, "project_name": new_name}
+
+    def _assign(self, project, brief, phase):
+        """Keep the immutable ID even if the project is renamed before delivery."""
+        assignment = self.message_bus.send(
+            from_agent="chief-of-staff", to_agent="manager",
+            msg_type="task-assignment", phase=phase, requires_action=True,
+            content={"project": project["id"], "project_name": project["name"],
+                     "client_name": project["client"], "requirements": project["requirements"],
+                     "from_founder": brief, "source": "chief-of-staff"},
+        )
+        return {"message_to_manager": True, "message_id": assignment.id}
 
     def _handle_create_project(self, intent):
-        """Create a new project record and forward the brief to Manager."""
         entities = intent.get("entities", {})
-        raw = intent.get("raw", "")
         project_name = entities.get("project_name")
         if not project_name:
-            # try a simple fallback
-            import re
-            m = re.search(r'project\s+["\']?([A-Za-z0-9_-]+)["\']?', raw, re.I)
-            project_name = m.group(1) if m else "untitled-project"
-        client_name = entities.get("client_name", "Founder")
-        requirements = entities.get("requirements", raw)
-        success, result = self.project_manager.create_project(project_name, client_name, requirements)
+            return {"status": "needs_input", "message": "Use 'create project <name>: <brief>'."}
+        requirements = entities.get("requirements", "").strip()
+        success, result = self.project_manager.create_project(project_name, entities.get("client_name", "Founder"), requirements)
         if not success:
             return {"status": "error", "message": result}
-
-        # Let Manager know this project exists
-        self.message_bus.send(
-            from_agent="chief-of-staff",
-            to_agent="manager",
-            msg_type="task-assignment",
-            phase="created",
-            content={
-                "project_name": project_name,
-                "client_name": client_name,
-                "requirements": requirements,
-                "source": "chief-of-staff",
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-            },
-            requires_action=True,
-        )
-        return {
-            "status": "success",
-            "message": f"Project '{project_name}' created and sent to Manager.",
-            "project_name": project_name,
-            "project_path": str(self.project_manager.get_project_path(project_name)),
-            "workspace_path": str(self.project_manager.get_workspace_path(project_name)),
-            "message_to_manager": True,
+        project = self.project_manager.state.require_project(project_name)
+        response = {
+            "status": "success", "project_name": project_name, "project_id": project["id"],
+            "project_path": str(self.project_manager.get_project_path(project["id"])),
+            "workspace_path": str(self.project_manager.get_workspace_path(project["id"])),
+            "message_to_manager": False,
+            "message": f"Project '{project_name}' created. Send work with 'delegate project {project_name}: <brief>'.",
         }
+        if requirements:
+            response.update(self._assign(project, requirements, "created"))
+            response["message"] = f"Project '{project_name}' created. Brief sent to the Manager with a US$2 task limit."
+        return response
 
     def _handle_report_blocker(self, intent):
         entities = intent.get("entities", {})
-        message = entities.get("message", intent.get("raw", ""))
-        severity = entities.get("severity", "high")
-        project = entities.get("project_name")
-        content = {
-            "message": message,
-            "severity": severity,
-            "project": project,
-            "source": "chief-of-staff",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        }
-        self.message_bus.send(
-            from_agent="manager",
-            to_agent="chief-of-staff",
-            msg_type="agent-alert",
-            phase="blocker",
-            content=content,
-            requires_action=False,
+        name = entities.get("project_name")
+        project_id = self.project_manager.state.require_project(name)["id"] if name else None
+        message = self.message_bus.send(
+            from_agent="founder", to_agent="chief-of-staff", msg_type="blocker", phase="blocker",
+            content={"message": entities.get("message", intent.get("raw", "")),
+                     "severity": entities.get("severity", "high"), "project": project_id},
         )
-        return {
-            "status": "success",
-            "message": "Blocker sent to Chief of Staff for review.",
-            "message_id": content["timestamp"],
-        }
+        return {"status": "success", "message": "Blocker recorded for review.",
+                "message_id": message.id, "project_id": project_id}
 
     def _handle_delegate(self, intent):
-        """Delegate a work task to the Manager via message bus."""
-        message = intent.get("entities", {}).get("message", intent.get("raw", ""))
-        self.message_bus.send(
-            from_agent="chief-of-staff",
-            to_agent="manager",
-            msg_type="task-assignment",
-            phase="new-task",
-            content={
-                "from_founder": message,
-                "routed_by": "chief-of-staff",
-                "timestamp": datetime.now(timezone.utc).isoformat()
-            },
-            requires_action=True
-        )
+        entities = intent.get("entities", {})
+        name, brief = entities.get("project_name"), entities.get("message", "").strip()
+        if not name or not brief:
+            return {"status": "needs_input",
+                    "message": "Specify one project and a task with 'delegate project <name>: <brief>'. No work queued."}
+        project = self.project_manager.state.require_project(name)
         return {
-            "status": "success",
-            "message": f"Task sent to Manager: \"{message}\"\nThe Manager will coordinate with the development team and report back."
+            "status": "success", "project_id": project["id"], "project_name": project["name"],
+            "message": f"Sent the '{project['name']}' task to the Manager with a US$2 task limit.",
+            **self._assign(project, brief, "new-task"),
         }
 
     def _handle_general(self, intent):
@@ -721,9 +703,12 @@ class ChiefOfStaff:
         raw = intent.get("raw", "")
 
         # Try LLM first
-        llm_response = self._chat_response(raw)
+        name = self._project_reference(raw)
+        project = self.project_manager.state.project(name) if name else None
+        project_id = project["id"] if project else None
+        llm_response = self._chat_response(raw, project_id)
         if llm_response:
-            return {"status": "success", "message": llm_response}
+            return {"status": "success", "message": llm_response, "project_id": project_id}
 
         # Fallback: simple conversational text
         return {
@@ -732,7 +717,7 @@ class ChiefOfStaff:
                        f"  - Calendar: 'What's on today?', 'Schedule a meeting tomorrow at 2 PM'\n"
                        f"  - Tasks: 'Add task: review QA report', 'Mark task abc123 as done'\n"
                        f"  - Briefing: 'Good morning' for your daily briefing\n"
-                       f"  - Work: 'Build a feature for client X' to delegate to the team\n"
+                       f"  - Work: 'Delegate project demo: Build an FAQ tool with tests'\n"
                        f"Just talk to me naturally!"
         }
 
@@ -743,18 +728,17 @@ class ChiefOfStaff:
         Main entry point: parse intent, handle it, return response.
         Clear commands are handled directly; everything else goes to LLM chat.
         """
+        if not isinstance(message, str) or not message.strip():
+            return {"status": "error", "message": "A message is required."}
         intent = self.parse_intent(message)
-        result = self.handle_intent(intent)
+        try:
+            result = self.handle_intent(intent)
+        except CouncilError as exc:
+            return {"status": "error", "message": str(exc)}
 
-        # Persist exchange to memory
-        response_text = ""
-        if isinstance(result, dict):
-            response_text = result.get("message", str(result))
-        else:
-            response_text = str(result)
-        intent_name = intent.get("intent", "chat")
-        self.memory.append(role="user", message=message, intent=intent_name)
-        self.memory.append(role="assistant", message=response_text,
-                           intent=intent_name,
-                           summary=response_text[:120])
+        scope = {"project_id": result.get("project_id")}
+        response_text = result.get("message", "")
+        self.memory.append(role="user", message=message, intent=intent["intent"], extra=scope)
+        self.memory.append(role="assistant", message=response_text, intent=intent["intent"],
+                           summary=response_text[:120], extra=scope)
         return result

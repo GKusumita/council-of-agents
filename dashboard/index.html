@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<link rel="icon" href="data:,">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Council of Agents — Dashboard</title>
+<link rel="stylesheet" href="/assets/council.css?v=20261215">
+</head>
+<body>
+<header><div class="wrap bar">
+<a class="brand" href="/" aria-label="Council of Agents home"><svg viewBox="0 0 38 38" aria-hidden="true"><g fill="none" stroke-width="3.6" stroke-linejoin="round"><path d="M19 4 34 13 19 22 4 13Z" stroke="#9faaff"/><path d="M4 20 19 29 34 20" stroke="#c7ccff"/><path d="M4 27 19 36 34 27" stroke="#fff"/></g></svg>Council <span>of Agents</span></a>
+<div class="row"><span id="header-status" class="runtime">Connecting…</span><a href="/receptionist" class="top-link">Receptionist demo ↗</a></div>
+</div></header>
+<main class="wrap">
+<div class="heading">
+  <div><div class="eyebrow" id="work-date">Local workspace</div><h1>Project workspace</h1></div>
+  <div class="row"><button id="open-chat">Chief of Staff</button><button class="primary" id="new-project">+ New project</button></div>
+</div>
+<nav class="nav" aria-label="Workspace">
+  <button data-tab="projects" class="active">Projects <span class="count" id="project-count">0</span></button>
+  <button data-tab="runs">Runs <span class="count" id="run-count">0</span></button>
+  <button data-tab="activity">Agent Activity</button>
+  <button data-tab="kanban">Kanban Board</button>
+  <button data-tab="overview">System Overview</button>
+</nav>
+<p id="project-notice" class="notice" role="status" aria-live="polite"></p>
+<section id="tab-projects" class="home">
+  <div class="stack">
+    <section>
+      <div class="row between section-heading"><h2>Projects</h2><span class="sub" id="project-summary"></span></div>
+      <div id="home-projects-grid" class="stack">Loading projects…</div>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>Recent activity</h2><button class="link" id="view-messages">View all →</button></div>
+      <div id="latest"></div>
+    </section>
+  </div>
+  <aside id="daily-grid" class="stack"></aside>
+</section>
+<section id="tab-runs" hidden>
+  <div class="home">
+    <section><h2 class="section-heading">Task runs</h2><div class="stack" id="run-list"></div></section>
+    <form id="run-form" class="panel padded">
+      <h2>Submit a task</h2><label for="run-project">Project</label><select id="run-project" required></select>
+      <label for="run-brief">Change and acceptance criteria</label><textarea id="run-brief" rows="5" maxlength="12000" required></textarea>
+      <label for="run-mode">Review workflow</label><select id="run-mode"><option value="standard">Standard · one developer</option><option value="council">Full Council · two developers</option></select>
+      <label for="run-source">Starting files</label><select id="run-source"></select>
+      <p class="hint">Python tests run under your local user account. Only submit work you trust.</p>
+      <button class="primary wide" type="submit" id="run-submit">Submit task (up to $2)</button>
+    </form>
+  </div>
+</section>
+<section id="tab-kanban" hidden>
+  <div class="row between section-heading"><h2>Kanban board</h2><button id="add-task">+ Add task</button></div>
+  <div class="kanban" id="kanban-board"></div>
+</section>
+<section id="tab-activity" hidden>
+  <div class="row between section-heading"><h2>Agent activity</h2><span id="unread" class="sub"></span></div>
+  <div class="panel" id="activity-log"></div>
+</section>
+<section id="tab-overview" hidden>
+  <h2>System overview</h2>
+  <div class="stats" id="stats"></div>
+  <div class="panel padded" id="overview-projects"></div>
+</section>
+</main>
+<dialog id="project-dialog" class="project-dialog" aria-labelledby="project-dialog-title">
+  <form id="project-form">
+    <h2 id="project-dialog-title">New project</h2>
+    <label for="project-name">Project name</label>
+    <input id="project-name" required maxlength="128" pattern="[A-Za-z0-9][A-Za-z0-9_\-]*" placeholder="my-project" aria-describedby="project-name-hint">
+    <p class="hint" id="project-name-hint">Use letters, numbers, hyphens or underscores, starting with a letter or number.</p>
+    <label for="project-client">Client or owner</label>
+    <input id="project-client" maxlength="200" value="Founder">
+    <label for="project-idea">Explain your project idea</label>
+    <textarea id="project-idea" required maxlength="12000" placeholder="What should we build? Who is it for? Describe the main features, constraints, and what a successful result looks like."></textarea>
+    <label for="project-mode">Review workflow</label>
+    <select id="project-mode"><option value="standard">Standard · one developer</option><option value="council">Full Council · two developers and final review</option></select>
+    <p class="hint">Sending to the Manager queues this idea as a task for the agents. Each task has a US$2 limit. Track progress and review the result in Runs.</p>
+    <p id="project-form-error" role="alert"></p>
+    <div class="actions">
+      <button class="add-task-btn" type="button" id="project-cancel">Cancel</button>
+      <button class="add-task-btn" type="submit" id="project-save" value="save">Create project</button>
+      <button class="primary" type="submit" id="project-send" value="send">Create &amp; send to Manager</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="detail" aria-labelledby="detail-title">
+<div class="row between"><h2 id="detail-title"></h2><button id="close-detail">Close</button></div>
+<div id="detail-body"></div>
+</dialog>
+<dialog id="assistant" aria-labelledby="chat-title">
+<div class="row between"><h2 id="chat-title">Chief of Staff</h2><button id="close-chat">Close</button></div>
+<p class="hint">Try “List tasks” or “Show project demo”. General chat uses OpenRouter. Delegated work can start a paid run.</p>
+<div id="exchange" role="log"></div>
+<form id="ask" class="row"><input id="chat-message" placeholder="Ask the Chief of Staff" aria-label="Message" required><button class="primary">Send</button></form>
+</dialog>
+<script src="/assets/dashboard.js?v=20261215"></script>
+</body></html>

@@ -53,6 +53,7 @@ Thumbs.db
 logs/system/*.log
 logs/agent-conversations/*.json
 logs/message-log.json
+logs/runtime-status.*
 
 # =========================
 # Agent runtime state
@@ -66,3 +67,8 @@ memory/
 # =========================
 
 workspace/
+runtime/
+.playwright-cli/
+output/playwright/
+output/pdf/
+tmp/pdfs/

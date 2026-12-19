@@ -6,6 +6,7 @@ Handles authentication, event CRUD, conflict detection, and free/busy queries.
 import os
 import json
 from datetime import datetime, timedelta, timezone
+from core.local_time import local_now, local_zone, local_datetime
 from pathlib import Path
 
 from google.auth.transport.requests import Request
@@ -129,7 +130,7 @@ class GoogleCalendar:
 
     def list_events(self, days_ahead=7, max_results=50):
         """List upcoming events for the next N days."""
-        now = datetime.now(timezone.utc).isoformat()
+        now = local_now().isoformat()
         time_max = (datetime.now(timezone.utc) + timedelta(days=days_ahead)).isoformat()
 
         try:
@@ -149,9 +150,9 @@ class GoogleCalendar:
 
     def get_today_events(self):
         """Get all events for today."""
-        now = datetime.now(timezone.utc)
+        now = local_now()
         start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        end = now.replace(hour=23, minute=59, second=59, microsecond=0)
+        end = start + timedelta(days=1)
 
         try:
             result = self.service.events().list(
@@ -187,6 +188,9 @@ class GoogleCalendar:
         Returns:
             Created event dict or error dict
         """
+        start_time = local_datetime(start_time).astimezone(timezone.utc).isoformat()
+        if end_time:
+            end_time = local_datetime(end_time).astimezone(timezone.utc).isoformat()
         if not end_time:
             start_dt = datetime.fromisoformat(start_time.replace("Z", "+00:00"))
             end_dt = start_dt + timedelta(hours=1)
@@ -194,8 +198,8 @@ class GoogleCalendar:
 
         event_body = {
             "summary": summary,
-            "start": {"dateTime": start_time, "timeZone": "UTC"},
-            "end": {"dateTime": end_time, "timeZone": "UTC"},
+            "start": {"dateTime": start_time, "timeZone": "Asia/Kolkata"},
+            "end": {"dateTime": end_time, "timeZone": "Asia/Kolkata"},
         }
 
         if description:
@@ -234,9 +238,9 @@ class GoogleCalendar:
             if "summary" in kwargs:
                 event["summary"] = kwargs["summary"]
             if "start_time" in kwargs:
-                event["start"]["dateTime"] = kwargs["start_time"]
+                event["start"]["dateTime"] = local_datetime(kwargs["start_time"]).astimezone(timezone.utc).isoformat()
             if "end_time" in kwargs:
-                event["end"]["dateTime"] = kwargs["end_time"]
+                event["end"]["dateTime"] = local_datetime(kwargs["end_time"]).astimezone(timezone.utc).isoformat()
             if "description" in kwargs:
                 event["description"] = kwargs["description"]
             if "location" in kwargs:
@@ -302,7 +306,7 @@ class GoogleCalendar:
         Returns:
             List of free slots as (start, end) tuples
         """
-        date = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        date = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=local_zone())
         day_start = date.replace(hour=work_start, minute=0, second=0)
         day_end = date.replace(hour=work_end, minute=0, second=0)
 
@@ -322,19 +326,20 @@ class GoogleCalendar:
                 start = e["start"].get("dateTime", e["start"].get("date"))
                 end = e["end"].get("dateTime", e["end"].get("date"))
                 busy_slots.append(
-                    (datetime.fromisoformat(start.replace("Z", "+00:00")),
-                     datetime.fromisoformat(end.replace("Z", "+00:00")))
+                    (local_datetime(start),
+                     local_datetime(end))
                 )
 
             # Find free gaps
             free_slots = []
             current = day_start
             for busy_start, busy_end in sorted(busy_slots):
+                busy_start, busy_end = max(day_start, busy_start), min(day_end, busy_end)
                 if current < busy_start:
                     gap_minutes = (busy_start - current).total_seconds() / 60
                     if gap_minutes >= duration_minutes:
                         free_slots.append((current, busy_start))
-                current = max(current, busy_end)
+                current = min(day_end, max(current, busy_end))
 
             if current < day_end:
                 gap_minutes = (day_end - current).total_seconds() / 60
@@ -353,9 +358,9 @@ class GoogleCalendar:
     def get_week_overview(self, date_str=None):
         """Get a full week view of events."""
         if date_str:
-            date = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            date = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=local_zone())
         else:
-            date = datetime.now(timezone.utc)
+            date = local_now()
 
         # Get Monday of this week
         monday = date - timedelta(days=date.weekday())
@@ -376,7 +381,7 @@ class GoogleCalendar:
     def _get_events_for_day(self, day):
         """Get events for a specific day."""
         start = day.replace(hour=0, minute=0, second=0, microsecond=0)
-        end = day.replace(hour=23, minute=59, second=59, microsecond=0)
+        end = start + timedelta(days=1)
 
         try:
             result = self.service.events().list(

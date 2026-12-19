@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Receptionist demo · Council of Agents</title>
+<link rel="stylesheet" href="/assets/council.css?v=20261215">
+</head>
+<body class="reception">
+<header><div class="wrap bar"><a class="brand" href="/" aria-label="Council of Agents home"><svg viewBox="0 0 38 38" aria-hidden="true"><g fill="none" stroke-width="3.6" stroke-linejoin="round"><path d="M19 4 34 13 19 22 4 13Z" stroke="#9faaff"/><path d="M4 20 19 29 34 20" stroke="#c7ccff"/><path d="M4 27 19 36 34 27" stroke="#fff"/></g></svg>Council <span>of Agents</span></a>
+<a class="top-link" href="/">← Dashboard</a></div></header>
+<main class="wrap">
+<div class="heading"><div><div class="eyebrow">Receptionist demo</div><h1 id="business">Mango Tree Studio</h1>
+<p class="sub">Simulated WhatsApp calls and messages stay on this device. Use fictional details.</p></div>
+<span class="badge green">Local simulator</span></div>
+<nav class="nav" aria-label="Demo sections">
+  <button data-tab="desk" class="active">Front desk</button>
+  <button data-tab="owner">Owner inbox <span id="pending" class="count">0</span></button>
+  <button data-tab="playbook">Playbook</button>
+  <button data-tab="reports">Daily report</button>
+</nav>
+<p id="error" class="notice" role="alert"></p>
+<section id="desk" class="desk">
+  <aside class="panel">
+    <form id="call-form" class="padded">
+      <h2>Simulate a call</h2>
+      <label for="phone">Customer mobile</label>
+      <input type="tel" id="phone" value="+91 90000 00001" required maxlength="30">
+      <button class="primary wide" id="missed">Simulate missed call</button>
+    </form>
+    <div class="panel-head"><h3>Conversations</h3><span class="count" id="total">0</span></div>
+    <div id="contacts" class="contacts"></div>
+  </aside>
+  <section class="panel thread">
+    <div class="chat-head"><div class="avatar" id="initials">M</div>
+      <div><h2 id="contact">Customer preview</h2><div id="chat-state">WhatsApp simulation</div></div></div>
+    <div class="chat-body" id="chat" role="log" aria-live="polite"></div>
+    <div class="composer">
+      <div id="suggestions" class="chips"></div>
+      <form id="message-form" class="row">
+        <input id="reply" autocomplete="off" aria-label="Customer message" maxlength="500" placeholder="Reply as the customer" required>
+        <button class="primary" id="send">Send</button>
+      </form>
+    </div>
+  </section>
+  <aside class="panel padded">
+    <h2>Enquiry details</h2><dl id="info"></dl>
+    <hr>
+    <h3>Owner handoff</h3>
+    <div id="handoff"></div>
+  </aside>
+</section>
+<section id="owner" hidden>
+  <div class="row between"><div><h2>Owner inbox</h2><p class="sub">Self-messages for questions the playbook couldn't answer.</p></div></div>
+  <div id="alerts" class="stack"></div>
+</section>
+<section id="playbook" hidden>
+  <h2>Business playbook</h2>
+  <p class="sub">The receptionist uses these answers. Edit <code>receptionist/playbook.json</code> and restart Council to change them.</p>
+  <div id="answers" class="answer-grid"></div>
+</section>
+<section id="reports" hidden>
+  <div class="row between report-heading"><div><h2>Daily call summary</h2><p class="sub">Calls received on the selected date, with their latest status. All times are IST.</p></div>
+    <div class="row"><input type="date" id="day" aria-label="Report date" required><a class="primary" id="download">Download PDF</a></div>
+  </div>
+  <div id="totals" class="stats"></div>
+  <div class="panel scroll">
+    <table><thead><tr><th>Time</th><th>Customer</th><th>Request</th><th>Question for owner</th><th>Owner reply</th><th>Status</th></tr></thead>
+    <tbody id="day-rows"></tbody></table>
+    <p id="no-calls" class="empty">No missed calls on this day.</p>
+  </div>
+</section>
+</main>
+<script src="/assets/receptionist.js?v=20261215"></script>
+</body></html>

@@ -1,0 +1,48 @@
+{
+  "business": "Mango Tree Studio",
+  "description": "A fictional family photography studio in Bengaluru",
+  "service_question": "What kind of shoot or service do you need?",
+  "qualified_reply": "I've noted your request. Ask about prices, hours or delivery, or ask the owner to confirm a slot.",
+  "service_suggestions": ["Family portraits", "Headshots", "Maternity shoot"],
+  "question_suggestions": ["How much does it cost?", "What are your hours?", "Can I book a slot?"],
+  "faqs": [
+    {
+      "topic": "Opening hours",
+      "examples": ["Which days do you work", "What are your business timings", "When does the studio close", "Studio working days"],
+      "keywords": ["hours", "timings", "what time", "open", "closed", "closing time", "weekend", "sunday", "monday"],
+      "answer": "We're open Tuesday to Sunday from 10 am to 7 pm IST. The studio is closed on Mondays."
+    },
+    {
+      "topic": "Studio address",
+      "examples": ["How can I reach your studio", "How do we get there", "Which area is the studio in", "Please share the map pin"],
+      "keywords": ["address", "location", "where", "directions", "located"],
+      "answer": "Our studio is at 12 Mango Lane, Indiranagar, Bengaluru. Please book a slot before visiting."
+    },
+    {
+      "topic": "Portrait packages",
+      "examples": ["How much for a portrait session", "What is your session fee", "What do you charge for a family portrait", "Portrait package details"],
+      "keywords": ["price", "prices", "pricing", "how much", "rate", "rates", "charges", "cost", "packages"],
+      "answer": "A 30-minute studio portrait session costs Rs 2,500 and includes five edited digital photos. The owner quotes separately for other shoots."
+    },
+    {
+      "topic": "Photo delivery",
+      "examples": ["When do I get my pictures", "When will my photos be ready", "How many days until my pictures are ready", "Do you send a download link"],
+      "keywords": ["delivery", "deliver", "how long", "edited photos", "receive my photos"],
+      "answer": "We share a private download link within five working days of your shoot."
+    },
+    {
+      "topic": "Services",
+      "examples": ["What photography do you do", "Which shoots can I choose", "What kinds of sessions are there"],
+      "keywords": ["services", "what do you offer", "types of shoots"],
+      "answer": "We offer family portraits, maternity shoots and professional headshots. Ask for the owner for a custom shoot."
+    },
+    {
+      "topic": "Rescheduling policy",
+      "examples": ["Can I move my session", "What if I need a different date", "How can I change the date"],
+      "keywords": ["reschedule policy", "rescheduling policy", "change my appointment"],
+      "answer": "You can move your session once with at least 24 hours' notice. The owner must confirm the new slot."
+    }
+  ],
+  "services": ["portrait", "portraits", "family", "maternity", "headshot", "headshots", "photoshoot", "photo shoot"],
+  "handoff": ["owner", "human", "speak to someone", "call me", "call back", "callback", "complaint", "refund", "discount", "custom", "urgent", "wedding", "available", "availability", "confirm", "book", "booking", "cancel", "payment"]
+}

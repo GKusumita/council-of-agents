@@ -1,0 +1,4 @@
+# Install only when using the existing Google Calendar or WhatsApp integrations.
+google-api-python-client>=2,<3
+google-auth-oauthlib>=1,<2
+aiohttp>=3,<4

@@ -1,250 +1,138 @@
-"""
-Council of Agents — Kanban Board
-File-based task management with To Do → In Progress → Review → Done columns.
-"""
-
-import json
-import os
-from datetime import datetime, timezone
+"""Transactional task board with the original public interface."""
 from pathlib import Path
-import uuid
-
+from datetime import datetime, timezone
+from core.state import State, now, uid
+from core.runtime_paths import CouncilError
 
 class KanbanBoard:
-    """File-based Kanban board for task management."""
-
     COLUMNS = ["to-do", "in-progress", "review", "done"]
-
-    # Priority levels
-    PRIORITIES = {
-        "critical": 4,
-        "high": 3,
-        "medium": 2,
-        "low": 1
-    }
+    PRIORITIES = {"critical": 4, "high": 3, "medium": 2, "low": 1}
 
     def __init__(self, board_path):
         self.board_path = Path(board_path)
-        self.board_file = self.board_path / "kanban.json"
-        self.board_path.mkdir(parents=True, exist_ok=True)
-        self._ensure_board()
+        self.state = State(self.board_path.parent.parent if self.board_path.name == "master" else self.board_path)
+        self.state.ready()
 
-    def _ensure_board(self):
-        """Create board file if it doesn't exist."""
-        if not self.board_file.exists():
-            board = {
-                "created": datetime.now(timezone.utc).isoformat(),
-                "columns": {col: [] for col in self.COLUMNS},
-                "metadata": {
-                    "total_tasks": 0,
-                    "completed_tasks": 0
-                }
-            }
-            self._save_board(board)
-
-    def _load_board(self):
-        """Load board from file."""
-        with open(self.board_file) as f:
-            return json.load(f)
-
-    def _save_board(self, board):
-        """Save board to file."""
-        board["metadata"]["total_tasks"] = sum(
-            len(tasks) for tasks in board["columns"].values()
-        )
-        board["metadata"]["completed_tasks"] = len(board["columns"]["done"])
-        with open(self.board_file, "w") as f:
-            json.dump(board, f, indent=2)
-
-    def add_task(self, title, column="to-do", priority="medium",
-                 description="", assigned_to=None, project=None,
-                 due_date=None, tags=None):
-        """
-        Add a new task to the board.
-
-        Args:
-            title: Task title
-            column: Column to add to (to-do, in-progress, review, done)
-            priority: critical, high, medium, low
-            description: Task description
-            assigned_to: Agent or person assigned
-            project: Associated project name
-            due_date: Due date (ISO format)
-            tags: List of tags
-
-        Returns:
-            The created task dict
-        """
-        if column not in self.COLUMNS:
-            return {"error": f"Invalid column: {column}"}
-
-        task = {
-            "id": str(uuid.uuid4())[:8],
-            "title": title,
-            "description": description,
-            "column": column,
-            "priority": priority,
-            "priority_value": self.PRIORITIES.get(priority, 2),
-            "assigned_to": assigned_to,
-            "project": project,
-            "due_date": due_date,
-            "tags": tags or [],
-            "created_at": datetime.now(timezone.utc).isoformat(),
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-            "moved_at": None
-        }
-
-        board = self._load_board()
-        board["columns"][column].append(task)
-        self._save_board(board)
+    def _display(self, task, projects=None):
+        task = dict(task)
+        task["priority_value"] = self.PRIORITIES[task.get("priority", "medium")]
+        project_id = task.get("project_id")
+        p = projects.get(project_id) if projects is not None else None
+        if projects is None and project_id:
+            p = self.state.get("project", project_id)
+        task["project"] = p["name"] if p else task.get("legacy_project")
         return task
+
+    def add_task(self, title, column="to-do", priority="medium", description="", assigned_to=None,
+                 project=None, due_date=None, tags=None):
+        if (column not in self.COLUMNS or not isinstance(priority, str) or priority not in self.PRIORITIES
+                or not isinstance(title, str) or not title.strip() or not isinstance(description, str)):
+            raise CouncilError("Invalid task title, column or priority")
+        with self.state.transaction() as db:
+            p = self.state.require_project(project, db) if project and project != "general" else None
+            task = dict(id=uid(), title=title, column=column, priority=priority, description=description,
+                        assigned_to=assigned_to, project_id=p["id"] if p else None, due_date=due_date,
+                        tags=tags or [], created_at=now(), updated_at=now())
+            self.state.put("task", task, db)
+        return self._display(task)
 
     def move_task(self, task_id, new_column):
-        """Move a task to a different column."""
         if new_column not in self.COLUMNS:
-            return {"error": f"Invalid column: {new_column}"}
-
-        board = self._load_board()
-
-        # Find and remove task from current column
-        task = None
-        for col in self.COLUMNS:
-            for t in board["columns"][col]:
-                if t["id"] == task_id:
-                    task = t
-                    board["columns"][col].remove(t)
-                    break
-            if task:
-                break
-
-        if not task:
-            return {"error": f"Task {task_id} not found"}
-
-        # Update and add to new column
-        task["column"] = new_column
-        task["moved_at"] = datetime.now(timezone.utc).isoformat()
-        task["updated_at"] = datetime.now(timezone.utc).isoformat()
-        board["columns"][new_column].append(task)
-        self._save_board(board)
-        return task
+            raise CouncilError("Invalid column")
+        with self.state.transaction() as db:
+            task = self.state.get("task", task_id, db)
+            if not task:
+                raise CouncilError("Task not found")
+            if task.get("archived"):
+                raise CouncilError("Archived tasks cannot be moved")
+            if task.get("job_id"):
+                job = self.state.job(task["job_id"], db)
+                if new_column == "done" and job["state"] != "done":
+                    raise CouncilError("Accept verified work before marking it done")
+                if new_column != task["column"]:
+                    raise CouncilError("Managed tasks move automatically. Use Runs to change their state.")
+            else:
+                task.update(column=new_column, updated_at=now(), moved_at=now())
+                self.state.put("task", task, db)
+        return self._display(task)
 
     def update_task(self, task_id, **kwargs):
-        """Update task fields."""
-        board = self._load_board()
-
-        for col in self.COLUMNS:
-            for task in board["columns"][col]:
-                if task["id"] == task_id:
-                    for key, value in kwargs.items():
-                        if key in task and key != "id":
-                            task[key] = value
-                    task["updated_at"] = datetime.now(timezone.utc).isoformat()
-                    self._save_board(board)
-                    return task
-
-        return {"error": f"Task {task_id} not found"}
+        if set(kwargs) - {"title", "description", "priority", "assigned_to", "due_date", "tags"}:
+            raise CouncilError("Use dedicated move and project operations")
+        if "priority" in kwargs and (not isinstance(kwargs["priority"], str) or kwargs["priority"] not in self.PRIORITIES):
+            raise CouncilError("Invalid priority")
+        if "title" in kwargs and (not isinstance(kwargs["title"], str) or not kwargs["title"].strip()):
+            raise CouncilError("Invalid task title")
+        if "description" in kwargs and not isinstance(kwargs["description"], str):
+            raise CouncilError("Invalid task description")
+        with self.state.transaction() as db:
+            task = self.state.get("task", task_id, db)
+            if not task:
+                raise CouncilError("Task not found")
+            if task.get("job_id") and set(kwargs) & {"title", "description", "assigned_to"}:
+                raise CouncilError("The Manager owns the task brief and assignment")
+            task.update(kwargs, updated_at=now())
+            self.state.put("task", task, db)
+        return self._display(task)
 
     def delete_task(self, task_id):
-        """Delete a task."""
-        board = self._load_board()
-
-        for col in self.COLUMNS:
-            for task in board["columns"][col]:
-                if task["id"] == task_id:
-                    board["columns"][col].remove(task)
-                    self._save_board(board)
-                    return {"status": "deleted", "task_id": task_id}
-
-        return {"error": f"Task {task_id} not found"}
-
-    def get_column(self, column):
-        """Get all tasks in a column, sorted by priority."""
-        board = self._load_board()
-        tasks = board["columns"].get(column, [])
-        return sorted(tasks, key=lambda t: t.get("priority_value", 2), reverse=True)
+        with self.state.transaction() as db:
+            task = self.state.get("task", task_id, db)
+            if not task:
+                raise CouncilError("Task not found")
+            if task.get("job_id"):
+                raise CouncilError("Cancel managed work; do not delete its audit trail")
+            db.execute("DELETE FROM records WHERE kind='task' AND id=?", (task_id,))
+            self.state.event(db, "task_deleted", task_id, {})
+        return {"status": "deleted", "task_id": task_id}
 
     def get_all_tasks(self):
-        """Get all tasks across all columns."""
-        board = self._load_board()
-        all_tasks = []
-        for col in self.COLUMNS:
-            all_tasks.extend(board["columns"][col])
-        return all_tasks
+        # Use a single read snapshot even when several runs change columns.
+        with self.state.connect() as db:
+            db.execute("BEGIN")
+            projects = {p["id"]: p for p in self.state.items("project", db=db)}
+            return [self._display(t, projects) for t in self.state.items("task", db=db) if not t.get("archived")]
+
+    @staticmethod
+    def _order(task):
+        return -task["priority_value"], task.get("created_at") or ""
+
+    def get_column(self, column):
+        return sorted((t for t in self.get_all_tasks() if t["column"] == column), key=self._order)
 
     def get_tasks_by_agent(self, agent_id):
-        """Get all tasks assigned to a specific agent."""
-        board = self._load_board()
-        tasks = []
-        for col in self.COLUMNS:
-            for task in board["columns"][col]:
-                if task.get("assigned_to") == agent_id:
-                    tasks.append(task)
-        return tasks
+        return [t for t in self.get_all_tasks() if t.get("assigned_to") == agent_id]
 
     def get_tasks_by_project(self, project_name):
-        """Get all tasks for a specific project."""
-        board = self._load_board()
-        tasks = []
-        for col in self.COLUMNS:
-            for task in board["columns"][col]:
-                if task.get("project") == project_name:
-                    tasks.append(task)
-        return tasks
+        p = self.state.require_project(project_name)
+        return [t for t in self.get_all_tasks() if t.get("project_id") == p["id"]]
 
     def get_board_summary(self):
-        """Get a summary of the board state."""
-        board = self._load_board()
-        summary = {}
+        result = {}
+        columns = {col: [] for col in self.COLUMNS}
+        for task in self.get_all_tasks():
+            columns[task["column"]].append(task)
         for col in self.COLUMNS:
-            tasks = board["columns"][col]
-            summary[col] = {
-                "count": len(tasks),
-                "critical": len([t for t in tasks if t.get("priority") == "critical"]),
-                "high": len([t for t in tasks if t.get("priority") == "high"]),
-                "tasks": [{"id": t["id"], "title": t["title"],
-                           "priority": t.get("priority", "medium"),
-                           "assigned_to": t.get("assigned_to")}
-                          for t in tasks]
-            }
-        summary["metadata"] = board["metadata"]
-        return summary
-
-    def get_overdue_tasks(self):
-        """Get tasks past their due date."""
-        now = datetime.now(timezone.utc)
-        overdue = []
-        for col in self.COLUMNS:
-            if col == "done":
-                continue
-            for task in self.get_column(col):
-                if task.get("due_date"):
-                    due = datetime.fromisoformat(task["due_date"].replace("Z", "+00:00"))
-                    if due < now:
-                        overdue.append(task)
-        return overdue
+            tasks = sorted(columns[col], key=self._order)
+            result[col] = dict(count=len(tasks), tasks=tasks,
+                               critical=sum(t["priority"] == "critical" for t in tasks),
+                               high=sum(t["priority"] == "high" for t in tasks))
+        result["metadata"] = dict(total_tasks=sum(result[c]["count"] for c in self.COLUMNS),
+                                  completed_tasks=result["done"]["count"])
+        return result
 
     def search_tasks(self, query):
-        """Search tasks by title or description."""
-        query_lower = query.lower()
-        results = []
-        for task in self.get_all_tasks():
-            if (query_lower in task["title"].lower() or
-                query_lower in task.get("description", "").lower()):
-                results.append(task)
-        return results
+        return [t for t in self.get_all_tasks() if query.lower() in (t["title"]+" "+t.get("description", "")).lower()]
+
+    def get_overdue_tasks(self):
+        from core.local_time import local_datetime
+        return [t for t in self.get_all_tasks() if t["column"] != "done" and t.get("due_date")
+                and local_datetime(t["due_date"]) < datetime.now(timezone.utc)]
 
     def clear_done(self):
-        """Clear all done tasks (archive them)."""
-        board = self._load_board()
-        done_tasks = board["columns"]["done"]
-
-        # Archive done tasks
-        archive_dir = self.board_path / "archive"
-        archive_dir.mkdir(exist_ok=True)
-        archive_file = archive_dir / f"done-{datetime.now().strftime('%Y-%m-%d')}.json"
-        with open(archive_file, "w") as f:
-            json.dump(done_tasks, f, indent=2)
-
-        board["columns"]["done"] = []
-        self._save_board(board)
-        return {"archived": len(done_tasks), "file": str(archive_file)}
+        with self.state.transaction() as db:
+            tasks = [t for t in self.state.items("task", db=db) if t["column"] == "done" and not t.get("archived")]
+            for task in tasks:
+                task["archived"] = now()
+                self.state.put("task", task, db)
+            return {"archived": len(tasks), "file": str(self.state.paths.database)}
